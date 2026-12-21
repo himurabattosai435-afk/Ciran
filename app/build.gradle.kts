@@ -3,6 +3,7 @@ import java.io.FileInputStream
 
 plugins {
     alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
 }
 
 val keystorePropsFile = rootProject.file("release.properties")
@@ -109,21 +110,6 @@ android {
         }
     }
     
-    configurations.all {
-        resolutionStrategy {
-            // Force the use of Kotlin stdlib 1.9.22 for all modules
-            force("org.jetbrains.kotlin:kotlin-stdlib:2.3.21")
-            force("org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.3.21")
-            force("org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.3.21")
-    
-            // Force specific AndroidX versions to avoid conflicts
-            force("androidx.collection:collection:1.4.2")
-            force("androidx.annotation:annotation:1.8.1")
-            force("androidx.core:core-ktx:1.8.0")
-            force("androidx.lifecycle:lifecycle-runtime-ktx:2.3.1")
-            force("androidx.collection:collection-ktx:1.4.2")
-        }
-    }
 }
 
 tasks.withType<JavaCompile> {

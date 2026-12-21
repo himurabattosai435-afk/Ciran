@@ -284,14 +284,21 @@ class MainActivity : Activity() {
     // WI-FI DIRECT
 
     private fun initializeWifiDirect() {
-        wifiP2pManager =
-            getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+        try {
+            wifiP2pManager =
+                getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
 
-        wifiP2pChannel = wifiP2pManager?.initialize(
-            this,
-            mainLooper,
-            null
-        )
+            wifiP2pChannel = wifiP2pManager?.initialize(
+                this,
+                mainLooper,
+                null
+            )
+        } catch (e: Exception) {
+            wifiP2pManager = null
+            wifiP2pChannel = null
+            nearbyStatusView?.text =
+                "Wi-Fi Direct başlatılamadı: ${e.message ?: "Bilinmeyen hata"}"
+        }
     }
 
     private fun hasWifiPermission(): Boolean {
@@ -372,30 +379,37 @@ class MainActivity : Activity() {
         val manager = wifiP2pManager ?: return
         val channel = wifiP2pChannel ?: return
 
-        val serviceInfo = WifiP2pDnsSdServiceInfo.newInstance(
-            "CIRAN",
-            CIRAN_SERVICE_TYPE,
-            mapOf(
-                "app" to "ciran",
-                "version" to "1",
-                "nickname" to savedNickname,
-                "gender" to savedGender
+        try {
+            val serviceInfo = WifiP2pDnsSdServiceInfo.newInstance(
+                "CIRAN",
+                CIRAN_SERVICE_TYPE,
+                mapOf(
+                    "app" to "ciran",
+                    "version" to "1",
+                    "nickname" to savedNickname,
+                    "gender" to savedGender
+                )
             )
-        )
 
-        manager.addLocalService(
-            channel,
-            serviceInfo,
-            object : WifiP2pManager.ActionListener {
-                override fun onSuccess() {
-                    nearbyStatusView?.text = "CÎRAN tanıtımı yayınlanıyor."
-                }
+            manager.addLocalService(
+                channel,
+                serviceInfo,
+                object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() {
+                        nearbyStatusView?.text = "CÎRAN tanıtımı yayınlanıyor."
+                    }
 
-                override fun onFailure(reason: Int) {
-                    nearbyStatusView?.text = "CÎRAN tanıtımı başlatılamadı."
+                    override fun onFailure(reason: Int) {
+                        nearbyStatusView?.text = "CÎRAN tanıtımı başlatılamadı."
+                    }
                 }
-            }
-        )
+            )
+        } catch (e: SecurityException) {
+            nearbyStatusView?.text = "Wi-Fi izni gerekli."
+        } catch (e: Exception) {
+            nearbyStatusView?.text =
+                "CÎRAN tanıtımı başlatılamadı: ${e.message ?: "Bilinmeyen hata"}"
+        }
     }
 
     private fun discoverCiranServices() {
@@ -404,60 +418,68 @@ class MainActivity : Activity() {
         val manager = wifiP2pManager ?: return
         val channel = wifiP2pChannel ?: return
 
-        manager.setDnsSdResponseListeners(
-            channel,
-            { instanceName, registrationType, device ->
-                if (instanceName == "CIRAN") {
-                    ciranUsers[device.deviceAddress] = Pair(device.deviceName, "")
-                }
-            },
-            { fullDomain, txtRecord, device ->
-                if (txtRecord["app"] == "ciran") {
-                    val nickname = txtRecord["nickname"] ?: "CÎRAN kullanıcısı"
-                    val gender = txtRecord["gender"] ?: ""
-                    ciranUsers[device.deviceAddress] = Pair(nickname, gender)
-                    runOnUiThread {
-                        requestWifiPeers()
-                        nearbyStatusView?.text =
-                            "CÎRAN kullanıcıları:\n" +
-                            ciranUsers.values.joinToString("\n") { "${it.first} - ${it.second}" }
+        try {
+            manager.setDnsSdResponseListeners(
+                channel,
+                { instanceName, registrationType, device ->
+                    if (instanceName == "CIRAN") {
+                        ciranUsers[device.deviceAddress] =
+                            Pair(device.deviceName.orEmpty(), "")
+                    }
+                },
+                { fullDomain, txtRecord, device ->
+                    if (txtRecord["app"] == "ciran") {
+                        val nickname = txtRecord["nickname"] ?: "CÎRAN kullanıcısı"
+                        val gender = txtRecord["gender"] ?: ""
+                        ciranUsers[device.deviceAddress] = Pair(nickname, gender)
+                        runOnUiThread {
+                            requestWifiPeers()
+                            nearbyStatusView?.text =
+                                "CÎRAN kullanıcıları:\n" +
+                                ciranUsers.values.joinToString("\n") { "${it.first} - ${it.second}" }
+                        }
                     }
                 }
-            }
-        )
+            )
 
-        val serviceRequest =
-            WifiP2pDnsSdServiceRequest.newInstance()
+            val serviceRequest =
+                WifiP2pDnsSdServiceRequest.newInstance()
 
-        ciranServiceRequest = serviceRequest
+            ciranServiceRequest = serviceRequest
 
-        manager.addServiceRequest(
-            channel,
-            serviceRequest,
-            object : WifiP2pManager.ActionListener {
-                override fun onSuccess() {
-                    manager.discoverServices(
-                        channel,
-                        object : WifiP2pManager.ActionListener {
-                            override fun onSuccess() {
-                                nearbyStatusView?.text =
-                                    "CÎRAN kullanıcıları aranıyor..."
+            manager.addServiceRequest(
+                channel,
+                serviceRequest,
+                object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() {
+                        manager.discoverServices(
+                            channel,
+                            object : WifiP2pManager.ActionListener {
+                                override fun onSuccess() {
+                                    nearbyStatusView?.text =
+                                        "CÎRAN kullanıcıları aranıyor..."
+                                }
+
+                                override fun onFailure(reason: Int) {
+                                    nearbyStatusView?.text =
+                                        "CÎRAN araması başlatılamadı."
+                                }
                             }
+                        )
+                    }
 
-                            override fun onFailure(reason: Int) {
-                                nearbyStatusView?.text =
-                                    "CÎRAN araması başlatılamadı."
-                            }
-                        }
-                    )
+                    override fun onFailure(reason: Int) {
+                        nearbyStatusView?.text =
+                            "CÎRAN servis isteği eklenemedi."
+                    }
                 }
-
-                override fun onFailure(reason: Int) {
-                    nearbyStatusView?.text =
-                        "CÎRAN servis isteği eklenemedi."
-                }
-            }
-        )
+            )
+        } catch (e: SecurityException) {
+            nearbyStatusView?.text = "Wi-Fi izni gerekli."
+        } catch (e: Exception) {
+            nearbyStatusView?.text =
+                "CÎRAN araması başlatılamadı: ${e.message ?: "Bilinmeyen hata"}"
+        }
     }
 
     private fun connectToCiranUser(deviceAddress: String, nickname: String) {
@@ -760,11 +782,29 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         unregisterWifiReceiver()
 
+        val manager = wifiP2pManager
+        val channel = wifiP2pChannel
+        if (manager != null && channel != null) {
+            try {
+                ciranServiceRequest?.let {
+                    manager.removeServiceRequest(channel, it, null)
+                }
+                manager.clearLocalServices(channel, null)
+                manager.clearServiceRequests(channel, null)
+                manager.stopPeerDiscovery(channel, null)
+                wifiP2pChannel?.close()
+            } catch (_: Exception) {
+            }
+        }
+
         try { chatReader?.close() } catch (_: Exception) {}
         try { chatWriter?.close() } catch (_: Exception) {}
         try { chatSocket?.close() } catch (_: Exception) {}
         try { chatServerSocket?.close() } catch (_: Exception) {}
 
+        ciranServiceRequest = null
+        wifiP2pChannel = null
+        wifiP2pManager = null
         chatReader = null
         chatWriter = null
         chatSocket = null
