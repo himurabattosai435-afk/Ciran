@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -561,7 +563,10 @@ class MainActivity : Activity() {
                         )
                     }
                 }
+
+                isChatConnected = false
             } catch (e: Exception) {
+                isChatConnected = false
                 runOnUiThread {
                     Toast.makeText(
                         this@MainActivity,
@@ -647,7 +652,10 @@ class MainActivity : Activity() {
 
         if (message.isEmpty()) return
 
-        if (!isChatConnected || chatWriter == null) {
+        val writer = chatWriter
+        val socket = chatSocket
+
+        if (!isChatConnected || writer == null || socket == null || socket.isClosed) {
             Toast.makeText(
                 this,
                 "Sohbet bağlantısı henüz kurulmadı.",
@@ -656,15 +664,52 @@ class MainActivity : Activity() {
             return
         }
 
-        chatWriter?.println(message)
+        Thread {
+            try {
+                synchronized(writer) {
+                    writer.println(message)
+                    writer.flush()
+                }
 
-        addChatMessage(
-            savedNickname,
-            message,
-            true
+                if (writer.checkError()) {
+                    throw java.io.IOException("Mesaj gönderilemedi")
+                }
+
+                runOnUiThread {
+                    if (currentScreen != "chat") return@runOnUiThread
+
+                    addChatMessage(
+                        savedNickname,
+                        message,
+                        true
+                    )
+
+                    chatInput?.text?.clear()
+                    hideKeyboard()
+                }
+            } catch (_: Exception) {
+                isChatConnected = false
+                runOnUiThread {
+                    if (currentScreen == "chat") {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Mesaj gönderilemedi.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun hideKeyboard() {
+        val view = currentFocus ?: chatInput
+        val inputManager =
+            getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        inputManager?.hideSoftInputFromWindow(
+            view?.windowToken,
+            0
         )
-
-        chatInput?.text?.clear()
     }
 
     private fun addChatMessage(
@@ -1823,7 +1868,9 @@ class MainActivity : Activity() {
         restoreNormalWindow()
         currentScreen = "chat"
 
-        val root = makeRoot()
+        val root = makeRoot().apply {
+            setPadding(dp(24), dp(28), dp(24), dp(28))
+        }
 
         addBackButton(root) {
             showHomeScreen()
@@ -1870,10 +1917,19 @@ class MainActivity : Activity() {
             setHintTextColor(muted)
             textSize = 16f
             isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEND
             setPadding(12, 8, 12, 8)
             background = GradientDrawable().apply {
                 setColor(panel)
                 cornerRadius = 18f
+            }
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    sendChatMessage()
+                    true
+                } else {
+                    false
+                }
             }
         }
 
@@ -1896,6 +1952,40 @@ class MainActivity : Activity() {
         inputRow.addView(sendButton)
 
         root.addView(inputRow)
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener { view, insets ->
+                val systemBars = insets.getInsets(
+                    WindowInsets.Type.systemBars()
+                )
+                val ime = insets.getInsets(
+                    WindowInsets.Type.ime()
+                )
+                val imeVisible = insets.isVisible(
+                    WindowInsets.Type.ime()
+                )
+                val bottomInset = if (imeVisible) {
+                    maxOf(dp(28), ime.bottom)
+                } else {
+                    maxOf(dp(28), systemBars.bottom)
+                }
+
+                view.setPadding(
+                    dp(24),
+                    dp(28),
+                    dp(24),
+                    bottomInset
+                )
+
+                if (imeVisible) {
+                    scrollView.postDelayed({
+                        scrollView.fullScroll(View.FOCUS_DOWN)
+                    }, 120)
+                }
+
+                insets
+            }
+        }
 
         setContentView(root)
     }
