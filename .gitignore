@@ -1,0 +1,13 @@
+.gradle/
+**/build/
+local.properties
+release.properties
+*.jks
+*.keystore
+.idea/
+*.iml
+.DS_Store
+.cxx/
+.externalNativeBuild/
+.cg/
+MainActivity.kt.backup
