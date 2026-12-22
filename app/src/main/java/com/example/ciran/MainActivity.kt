@@ -2,6 +2,8 @@ package com.example.ciran
 import android.app.Activity
 import android.os.Bundle
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -82,8 +84,24 @@ class MainActivity : Activity() {
     @Volatile
     private var chatSocketStartInProgress = false
 
+    @Volatile
+    private var chatPeerAddress = ""
+
+    @Volatile
+    private var chatPeerNickname = ""
+
+    @Volatile
+    private var chatPeerGender = ""
+
+    @Volatile
+    private var reconnectAttempts = 0
+
+    private val reconnectHandler = Handler(Looper.getMainLooper())
+    private var reconnectRunnable: Runnable? = null
+
     private var chatMessagesContainer: LinearLayout? = null
     private var chatInput: EditText? = null
+    private var chatStatusView: TextView? = null
     private var ciranServiceRequest: WifiP2pDnsSdServiceRequest? = null
     private val CIRAN_SERVICE_TYPE = "_ciran._tcp"
     private var savedBio = ""
@@ -500,14 +518,20 @@ class MainActivity : Activity() {
         val channel = wifiP2pChannel ?: return
 
         selectedChatNickname = nickname
+        chatPeerAddress = deviceAddress
+        chatPeerNickname = nickname
+        chatPeerGender = ciranUsers[deviceAddress]?.second.orEmpty()
+        reconnectAttempts = 0
 
         val config = WifiP2pConfig().apply {
             this.deviceAddress = deviceAddress
+            groupOwnerIntent = 15
         }
 
         manager.connect(channel, config, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
                 nearbyStatusView?.text = "$nickname kişisine bağlanılıyor..."
+                chatStatusView?.text = "Bağlanılıyor..."
             }
 
             override fun onFailure(reason: Int) {
@@ -519,8 +543,74 @@ class MainActivity : Activity() {
                 }
                 nearbyStatusView?.text =
                     "$nickname kişisine bağlanılamadı: $reasonText"
+                chatStatusView?.text = "Bağlantı kurulamadı"
+                scheduleChatReconnect()
             }
         })
+    }
+
+    private fun scheduleChatReconnect() {
+        if (currentScreen != "chat" || chatPeerAddress.isBlank()) return
+        reconnectRunnable?.let(reconnectHandler::removeCallbacks)
+
+        reconnectAttempts = (reconnectAttempts + 1).coerceAtMost(12)
+        val delay = (minOf(reconnectAttempts, 6) * 1000L)
+
+        chatStatusView?.text = "Bağlantı kesildi · yeniden bağlanılıyor..."
+        reconnectRunnable = Runnable {
+            if (
+                currentScreen != "chat" ||
+                isChatConnected ||
+                chatPeerAddress.isBlank()
+            ) return@Runnable
+
+            val manager = wifiP2pManager ?: run {
+                initializeWifiDirect()
+                wifiP2pManager
+            } ?: return@Runnable
+            val channel = wifiP2pChannel ?: run {
+                initializeWifiDirect()
+                wifiP2pChannel
+            } ?: return@Runnable
+
+            if (!hasWifiPermission()) {
+                requestWifiPermission()
+                return@Runnable
+            }
+
+            val config = WifiP2pConfig().apply {
+                deviceAddress = chatPeerAddress
+                groupOwnerIntent = 15
+            }
+
+            try {
+                manager.connect(
+                    channel,
+                    config,
+                    object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() {
+                            chatStatusView?.text = "Bağlanılıyor..."
+                        }
+
+                        override fun onFailure(reason: Int) {
+                            chatStatusView?.text =
+                                "Bağlantı kesildi · yeniden bağlanılıyor..."
+                            scheduleChatReconnect()
+                        }
+                    }
+                )
+            } catch (_: Exception) {
+                scheduleChatReconnect()
+            }
+        }
+
+        reconnectHandler.postDelayed(reconnectRunnable!!, delay)
+    }
+
+    private fun cancelChatReconnect() {
+        reconnectRunnable?.let(reconnectHandler::removeCallbacks)
+        reconnectRunnable = null
+        reconnectAttempts = 0
     }
 
     private fun startChatSocket(info: WifiP2pInfo) {
@@ -569,11 +659,18 @@ class MainActivity : Activity() {
 
                 isChatConnected = true
                 chatSocketStartInProgress = false
+                reconnectAttempts = 0
+                cancelChatReconnect()
 
                 runOnUiThread {
-                    showChatScreen(
-                        selectedChatNickname.ifBlank { "Sohbet" }
-                    )
+                    if (currentScreen != "chat") {
+                        showChatScreen(
+                            chatPeerNickname.ifBlank {
+                                selectedChatNickname.ifBlank { "Sohbet" }
+                            }
+                        )
+                    }
+                    chatStatusView?.text = "Çevrimiçi"
                 }
 
                 while (true) {
@@ -589,15 +686,26 @@ class MainActivity : Activity() {
                 }
 
                 isChatConnected = false
+                if (chatSocketStartInProgress) {
+                    chatSocketStartInProgress = false
+                }
+                runOnUiThread {
+                    chatStatusView?.text =
+                        "Bağlantı kesildi · yeniden bağlanılıyor..."
+                    scheduleChatReconnect()
+                }
             } catch (e: Exception) {
                 isChatConnected = false
                 chatSocketStartInProgress = false
                 runOnUiThread {
+                    chatStatusView?.text =
+                        "Bağlantı kesildi · yeniden bağlanılıyor..."
                     Toast.makeText(
                         this@MainActivity,
                         "Sohbet bağlantısı kurulamadı.",
                         Toast.LENGTH_SHORT
                     ).show()
+                    scheduleChatReconnect()
                 }
             }
         }.start()
@@ -745,17 +853,29 @@ class MainActivity : Activity() {
         val container = chatMessagesContainer ?: return
 
         val messageView = TextView(this).apply {
-            text = "$sender: $message"
+            text = message
             textSize = 16f
             setTextColor(Color.WHITE)
-            setPadding(16, 12, 16, 12)
-            setBackgroundColor(
-                if (isMine) Color.rgb(0, 100, 85)
-                else Color.rgb(28, 35, 44)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = rounded(
+                if (isMine) Color.rgb(0, 122, 105)
+                else Color.rgb(38, 45, 54),
+                16
             )
         }
 
-        container.addView(messageView)
+        val bubbleParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = if (isMine) Gravity.END else Gravity.START
+            bottomMargin = dp(6)
+            marginStart = if (isMine) dp(48) else dp(8)
+            marginEnd = if (isMine) dp(8) else dp(48)
+            weight = 0f
+        }
+
+        container.addView(messageView, bubbleParams)
 
         messageView.post {
             val scrollView = container.parent as? ScrollView
@@ -789,6 +909,11 @@ class MainActivity : Activity() {
                         manager.requestConnectionInfo(channel) { info ->
                             if (info.groupFormed) {
                                 startChatSocket(info)
+                            } else if (currentScreen == "chat") {
+                                isChatConnected = false
+                                chatStatusView?.text =
+                                    "Bağlantı kesildi · yeniden bağlanılıyor..."
+                                scheduleChatReconnect()
                             }
                         }
                     }
@@ -851,6 +976,9 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         unregisterWifiReceiver()
+        cancelChatReconnect()
+        chatPeerAddress = ""
+        chatPeerNickname = ""
 
         val manager = wifiP2pManager
         val channel = wifiP2pChannel
@@ -922,7 +1050,10 @@ class MainActivity : Activity() {
 
     private fun handleBackNavigation() {
         when (currentScreen) {
-            "chat" -> showHomeScreen()
+            "chat" -> {
+                cancelChatReconnect()
+                showHomeScreen()
+            }
             "chats", "profile" -> showHomeScreen()
 
             "profileForm" -> {
@@ -1894,23 +2025,79 @@ class MainActivity : Activity() {
         currentScreen = "chat"
 
         val root = makeRoot().apply {
-            setPadding(dp(24), dp(28), dp(24), dp(28))
+            setPadding(0, dp(28), 0, 0)
+            setBackgroundColor(Color.rgb(18, 23, 27))
         }
 
-        addBackButton(root) {
-            showHomeScreen()
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(8), dp(12), dp(8))
+            setBackgroundColor(Color.rgb(28, 35, 44))
         }
 
-        space(root, 10)
+        val back = makeText("‹", 32f, accent, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(2), dp(12), dp(2))
+            setOnClickListener {
+                cancelChatReconnect()
+                showHomeScreen()
+            }
+        }
+        header.addView(back)
 
-        val title = makeText(nickname, 23f, white, true)
-        title.gravity = Gravity.START
-        root.addView(title)
+        val avatar = ImageView(this).apply {
+            setImageResource(
+                when (chatPeerGender) {
+                    "female" -> R.drawable.ciran_kadin_avatar
+                    "male" -> R.drawable.ciran_erkek_avatar
+                    else -> android.R.drawable.sym_def_app_icon
+                }
+            )
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = rounded(panel, 28)
+            clipToOutline = true
+        }
+        header.addView(
+            avatar,
+            LinearLayout.LayoutParams(dp(48), dp(48))
+        )
 
-        space(root, 12)
+        val peerText = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), 0, 0, 0)
+        }
+        peerText.addView(makeText(nickname, 18f, white, true).apply {
+            gravity = Gravity.START
+        })
+        chatStatusView = makeText(
+            if (isChatConnected) "Çevrimiçi" else "Bağlantı kuruluyor...",
+            13f,
+            muted
+        ).apply {
+            gravity = Gravity.START
+        }
+        peerText.addView(chatStatusView)
+        header.addView(
+            peerText,
+            LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+        )
+        root.addView(
+            header,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
 
         val scrollView = ScrollView(this).apply {
             isFillViewport = true
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            setBackgroundColor(Color.rgb(18, 23, 27))
         }
 
         chatMessagesContainer = LinearLayout(this).apply {
@@ -1934,6 +2121,8 @@ class MainActivity : Activity() {
         val inputRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setBackgroundColor(Color.rgb(28, 35, 44))
         }
 
         chatInput = EditText(this).apply {
@@ -1943,10 +2132,10 @@ class MainActivity : Activity() {
             textSize = 16f
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEND
-            setPadding(12, 8, 12, 8)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             background = GradientDrawable().apply {
                 setColor(panel)
-                cornerRadius = 18f
+                cornerRadius = dp(22).toFloat()
             }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEND) {
@@ -1969,6 +2158,11 @@ class MainActivity : Activity() {
 
         val sendButton = Button(this).apply {
             text = "Gönder"
+            setTextColor(Color.rgb(5, 25, 25))
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = rounded(accent, 22)
             setOnClickListener {
                 sendChatMessage()
             }
@@ -1990,15 +2184,15 @@ class MainActivity : Activity() {
                     WindowInsets.Type.ime()
                 )
                 val bottomInset = if (imeVisible) {
-                    maxOf(dp(28), ime.bottom)
+                    ime.bottom
                 } else {
                     maxOf(dp(28), systemBars.bottom)
                 }
 
                 view.setPadding(
-                    dp(24),
+                    0,
                     dp(28),
-                    dp(24),
+                    0,
                     bottomInset
                 )
 
