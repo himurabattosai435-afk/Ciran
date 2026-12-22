@@ -22,6 +22,7 @@ import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pInfo
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.InetSocketAddress
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.PrintWriter
@@ -77,6 +78,9 @@ class MainActivity : Activity() {
 
     @Volatile
     private var isChatConnected = false
+
+    @Volatile
+    private var chatSocketStartInProgress = false
 
     private var chatMessagesContainer: LinearLayout? = null
     private var chatInput: EditText? = null
@@ -425,8 +429,10 @@ class MainActivity : Activity() {
                 channel,
                 { instanceName, registrationType, device ->
                     if (instanceName == "CIRAN") {
-                        ciranUsers[device.deviceAddress] =
-                            Pair(device.deviceName.orEmpty(), "")
+                        if (!ciranUsers.containsKey(device.deviceAddress)) {
+                            ciranUsers[device.deviceAddress] =
+                                Pair("CÎRAN kullanıcısı", "")
+                        }
                     }
                 },
                 { fullDomain, txtRecord, device ->
@@ -518,19 +524,36 @@ class MainActivity : Activity() {
     }
 
     private fun startChatSocket(info: WifiP2pInfo) {
-        if (isChatConnected) return
+        if (isChatConnected || chatSocketStartInProgress) return
+        chatSocketStartInProgress = true
 
         Thread {
             try {
                 if (info.isGroupOwner) {
-                    val server = ServerSocket(8988)
+                    val server = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress(8988))
+                        soTimeout = 30000
+                    }
                     chatServerSocket = server
                     chatSocket = server.accept()
                 } else {
-                    chatSocket = Socket(
-                        info.groupOwnerAddress.hostAddress,
-                        8988
+                    val groupOwnerAddress =
+                        info.groupOwnerAddress
+                            ?.hostAddress
+                            ?.takeIf { it.isNotBlank() }
+
+                    if (groupOwnerAddress == null) {
+                        throw java.io.IOException("Grup sahibi adresi bulunamadı")
+                    }
+
+                    val clientSocket = Socket()
+                    clientSocket.connect(
+                        InetSocketAddress(groupOwnerAddress, 8988),
+                        10000
                     )
+                    clientSocket.soTimeout = 30000
+                    chatSocket = clientSocket
                 }
 
                 val socket = chatSocket ?: return@Thread
@@ -545,6 +568,7 @@ class MainActivity : Activity() {
                 )
 
                 isChatConnected = true
+                chatSocketStartInProgress = false
 
                 runOnUiThread {
                     showChatScreen(
@@ -567,6 +591,7 @@ class MainActivity : Activity() {
                 isChatConnected = false
             } catch (e: Exception) {
                 isChatConnected = false
+                chatSocketStartInProgress = false
                 runOnUiThread {
                     Toast.makeText(
                         this@MainActivity,
